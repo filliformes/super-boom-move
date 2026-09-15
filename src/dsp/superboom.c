@@ -727,6 +727,47 @@ static void set_enum(float *dst, const char *value, const char **opts,
 
 /* ═══════════════════════════════════════ set_param ══ */
 
+/* ═══════════════════════════════════ State persistence ══ */
+/* Schwung saves a module by calling get_param("state") and expects a JSON
+ * snapshot; it restores AFTER create_instance() via set_param("state", json).
+ * It does NOT pass saved state through create_instance(config_json).
+ * Every user-settable param must be listed here, or it silently resets to
+ * its default on every set reload (the "doesn't save modified states" bug). */
+
+static const char *STATE_KEYS[] = {
+    /* BOOM   */ "inputGain","compAmount","drive","driveMix","distMode",
+                 "flavor","shift","mix","output",
+    /* SKULPT */ "b1","b2","b3","b4","b5","b6","b7","b8","micControl","vocGain",
+    /* MOVE   */ "atk","rel","modShift","modDrive","preType","grit","gate","link",
+    /* SEAL   */ "loCut","hiCut","sat","age","flutter","bump","thresh",
+                 "limiter","bypass"
+};
+#define STATE_KEY_COUNT ((int)(sizeof(STATE_KEYS)/sizeof(STATE_KEYS[0])))
+
+/* Extract the quoted string value for "key". Searches for the fully-quoted
+ * key ("mix" never matches inside "driveMix") and tolerates whitespace or
+ * newlines after the colon: Schwung's autosave re-stringifies the slot JSON
+ * pretty-printed ("key": "value"), so a strict "key":" search would miss and
+ * string/enum params would quietly fall back to defaults. */
+static int sb_json_get_str(const char *json, const char *key,
+                           char *out, int out_len) {
+    char search[48];
+    snprintf(search, sizeof(search), "\"%s\"", key);
+    const char *p = strstr(json, search);
+    if (!p) return -1;
+    p += strlen(search);
+    while (*p == ':' || *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != '"') return -1;
+    p++;
+    const char *end = strchr(p, '"');
+    if (!end) return -1;
+    int len = (int)(end - p);
+    if (len >= out_len) len = out_len - 1;
+    memcpy(out, p, (size_t)len);
+    out[len] = '\0';
+    return 0;
+}
+
 #define SETFR(k,f,lo,hi) \
     if(strcmp(key,k)==0){ \
         s->f=sb_clampf((float)atof(value),(float)(lo),(float)(hi)); \
@@ -736,6 +777,18 @@ static void set_enum(float *dst, const char *value, const char **opts,
 static void set_param(void *inst, const char *key, const char *value) {
     superboom_t *s = (superboom_t *)inst;
     if (!key || !value) return;
+
+    /* Bulk restore from Schwung's saved snapshot: hand each key to the
+     * ordinary per-key handlers below so their clamping and enum matching
+     * apply exactly as for a live knob turn. */
+    if (strcmp(key, "state") == 0) {
+        char vb[32];
+        for (int i = 0; i < STATE_KEY_COUNT; i++) {
+            if (sb_json_get_str(value, STATE_KEYS[i], vb, sizeof(vb)) == 0)
+                set_param(inst, STATE_KEYS[i], vb);
+        }
+        return;
+    }
 
     /* Page 1: BOOM */
     SETFR("inputGain", inputGain, 0.5, 4.0)
@@ -926,6 +979,28 @@ static int get_param(void *inst, const char *key, char *buf, int buf_len) {
         if (len >= buf_len) return -1;
         memcpy(buf, hier, len + 1);
         return len;
+    }
+
+    /* ── state: full snapshot for Schwung autosave / set reload ── */
+    /* Every value is emitted as a quoted string (raw float text or the enum
+     * option name) so it survives any re-serialization unchanged and feeds
+     * straight back into set_param via the state branch above. */
+    if (strcmp(key, "state") == 0) {
+        if (buf_len < 2) return -1;
+        int n = 0;
+        buf[n++] = '{';
+        for (int i = 0; i < STATE_KEY_COUNT; i++) {
+            char vb[32];
+            if (get_param(inst, STATE_KEYS[i], vb, sizeof(vb)) < 0) continue;
+            int w = snprintf(buf + n, (size_t)(buf_len - n), "%s\"%s\":\"%s\"",
+                             (n > 1) ? "," : "", STATE_KEYS[i], vb);
+            if (w < 0 || w >= buf_len - n) return -1;   /* would overflow */
+            n += w;
+        }
+        if (n + 1 >= buf_len) return -1;
+        buf[n++] = '}';
+        buf[n] = '\0';
+        return n;
     }
 
     /* ── Individual params ── */

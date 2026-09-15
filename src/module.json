@@ -1,12 +1,13 @@
 {
     "id": "superboom",
     "name": "Super Boom",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "abbrev": "BOOM",
     "description": "Master Bus Destructor & Harmonic Sculptor. Analog warming unit-inspired distortion with 8-band filterbank, 10 preamp models, vocoder mode, and tape stage.",
     "author": "fillioning",
     "dsp": "superboom.so",
     "api_version": 2,
+    "component_type": "audio_fx",
     "capabilities": {
         "chainable": true,
         "component_type": "audio_fx",
